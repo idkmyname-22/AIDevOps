@@ -1,15 +1,51 @@
-import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Bell, Layers, RefreshCw, Sun } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Bell,
+  Layers,
+  Lock,
+  LogIn,
+  LogOut,
+  RefreshCw,
+  Sun,
+  UserPlus,
+} from 'lucide-react';
 import type { BuildRun, Pipeline, RegistryResponse, SystemStats } from './types';
 import { DashboardTab } from './components/DashboardTab';
 import { PipelinesTab } from './components/PipelinesTab';
 import { RegistryTab } from './components/RegistryTab';
 import { SettingsTab } from './components/SettingsTab';
 
-const API_BASE = 'http://localhost:5203/api/pipelines';
+const SERVER_BASE = 'http://localhost:5000';
+const API_BASE = `${SERVER_BASE}/api/pipelines`;
+const AUTH_BASE = `${SERVER_BASE}/api/auth`;
+
 export type Tab = 'dashboard' | 'pipelines' | 'registry' | 'settings';
 
+interface AuthUser {
+  id: number;
+  username: string;
+  token?: string;
+}
+
 export default function App() {
+  // Auth session state
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => {
+    try {
+      const saved = localStorage.getItem('aidevops_user');
+      return saved ? (JSON.parse(saved) as AuthUser) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [usernameInput, setUsernameInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  // Dashboard state
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [registry, setRegistry] = useState<RegistryResponse | null>(null);
@@ -32,7 +68,8 @@ export default function App() {
   const [newTemp, setNewTemp] = useState(0.2);
   const [newLatency, setNewLatency] = useState(5.0);
 
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
+    if (!currentUser) return;
     try {
       setError(null);
       const [pRes, rRes, sRes] = await Promise.all([
@@ -40,28 +77,78 @@ export default function App() {
         fetch(`${API_BASE}/registry`),
         fetch(`${API_BASE}/system-stats`),
       ]);
-      if (!pRes.ok) throw new Error('Backend API unreachable on port 5203');
+      if (!pRes.ok) throw new Error('Backend API unreachable on port 5000');
       const pData: Pipeline[] = await pRes.json();
       setPipelines(pData);
 
       if (rRes.ok) {
         const rData: RegistryResponse = await rRes.json();
         setRegistry(rData);
-        if (!newModel && rData.models.length > 0) setNewModel(rData.models[0].name);
+        setNewModel((prev) => prev || (rData.models[0]?.name ?? ''));
       }
       if (sRes.ok) setStats(await sRes.json());
 
-      if (pData.length > 0 && !selectedPipelineId) {
-        setSelectedPipelineId(pData[0].id);
+      if (pData.length > 0) {
+        setSelectedPipelineId((prev) => prev ?? pData[0].id);
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Connection error');
     }
-  };
+  }, [currentUser]);
 
   useEffect(() => {
-    loadAll();
-  }, []);
+    if (currentUser) {
+      void loadAll();
+    }
+  }, [currentUser, loadAll]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+
+    if (authMode === 'register' && passwordInput !== confirmPasswordInput) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+
+    setAuthLoading(true);
+    try {
+      const endpoint = authMode === 'login' ? `${AUTH_BASE}/login` : `${AUTH_BASE}/register`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: usernameInput.trim(),
+          password: passwordInput,
+        }),
+      });
+
+      if (!res.ok) {
+        const msg = await res.text();
+        throw new Error(msg || `Authentication failed (${res.status})`);
+      }
+
+      const authenticatedUser: AuthUser = await res.json();
+      localStorage.setItem('aidevops_user', JSON.stringify(authenticatedUser));
+      setCurrentUser(authenticatedUser);
+      setActiveTab('dashboard');
+      setPasswordInput('');
+      setConfirmPasswordInput('');
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to authenticate.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('aidevops_user');
+    setCurrentUser(null);
+    setPipelines([]);
+    setSelectedPipelineId(null);
+    setInspectedRun(null);
+    setError(null);
+  };
 
   const selectedPipeline = useMemo(
     () => pipelines.find((p) => p.id === selectedPipelineId) ?? pipelines[0] ?? null,
@@ -74,7 +161,11 @@ export default function App() {
       const res = await fetch(`${API_BASE}/${pipeline.id}/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: testPrompt, requireJson: strictJson, triggeredBy: 'Control Center' }),
+        body: JSON.stringify({
+          prompt: testPrompt,
+          requireJson: strictJson,
+          triggeredBy: currentUser?.username ?? 'Control Center',
+        }),
       });
       if (!res.ok) throw new Error('Pipeline execution failed');
       setInspectedRun(await res.json());
@@ -141,6 +232,149 @@ export default function App() {
     return { chartSeries: series, maxYLabel: scaleMax };
   }, [pipelines, allRuns]);
 
+  // ===========================================================================
+  // 1. LOGIN & REGISTER GATE (PIPEGUARD AI THEME)
+  // ===========================================================================
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen bg-[#0F1117] text-white font-['Inter',sans-serif] flex items-center justify-center p-4 selection:bg-[#7C3AED]/40">
+        <div className="w-full max-w-md bg-[#16181D] border border-[#2D323E] rounded-2xl p-6 space-y-6 shadow-2xl">
+          <div className="flex items-center gap-3.5">
+            <div
+              className="p-2.5 rounded-lg flex items-center justify-center shadow-md"
+              style={{ background: 'linear-gradient(135deg, #7C3AED 0%, #5B21B6 49.5%)' }}
+            >
+              <Layers className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <p className="text-[9px] font-bold tracking-[2px] text-[#7C3AED] uppercase leading-[13.5px]">
+                PIPEGUARD AI
+              </p>
+              <h1 className="text-[16px] font-bold tracking-[0.2px] text-white">
+                Local LLMOps Control Center
+              </h1>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0F1117] border border-[#2D323E] text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setAuthError(null);
+              }}
+              className={`py-2 rounded-md transition ${
+                authMode === 'login'
+                  ? 'bg-[#7C3AED] text-white'
+                  : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('register');
+                setAuthError(null);
+              }}
+              className={`py-2 rounded-md transition ${
+                authMode === 'register'
+                  ? 'bg-[#7C3AED] text-white'
+                  : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              Register
+            </button>
+          </div>
+
+          {authError && (
+            <div className="p-3 rounded-xl bg-[#2D0A0A] border border-[#7F1D1D] text-[#F87171] text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{authError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleAuthSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#9CA3AF] mb-1.5">
+                Username
+              </label>
+              <input
+                type="text"
+                required
+                autoComplete="username"
+                value={usernameInput}
+                onChange={(e) => setUsernameInput(e.target.value)}
+                placeholder="operator"
+                className="w-full rounded-lg bg-[#0F1117] border border-[#2D323E] focus:border-[#7C3AED] px-3 py-2.5 text-xs text-white outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#9CA3AF] mb-1.5">
+                Password
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg bg-[#0F1117] border border-[#2D323E] focus:border-[#7C3AED] px-3 py-2.5 text-xs text-white outline-none"
+              />
+            </div>
+
+            {authMode === 'register' && (
+              <div>
+                <label className="block text-xs font-semibold text-[#9CA3AF] mb-1.5">
+                  Confirm Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={confirmPasswordInput}
+                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full rounded-lg bg-[#0F1117] border border-[#2D323E] focus:border-[#7C3AED] px-3 py-2.5 text-xs text-white outline-none"
+                />
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-xs font-bold text-white transition"
+            >
+              {authMode === 'login' ? (
+                <>
+                  <LogIn className="w-4 h-4" />
+                  {authLoading ? 'Signing in...' : 'Sign In to Control Center'}
+                </>
+              ) : (
+                <>
+                  <UserPlus className="w-4 h-4" />
+                  {authLoading ? 'Creating account...' : 'Register & Enter Control Center'}
+                </>
+              )}
+            </button>
+          </form>
+
+          <div className="flex items-center justify-center gap-1.5 text-[11px] text-[#9CA3AF]">
+            <Lock className="w-3 h-3 text-[#7C3AED]" />
+            <span>PBKDF2 Hashed Credentials • SQLite Store</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ===========================================================================
+  // 2. AUTHENTICATED PIPEGUARD AI CONTROL CENTER
+  // ===========================================================================
   return (
     <div className="min-h-screen bg-[#0F1117] text-white font-['Inter',sans-serif] selection:bg-[#7C3AED]/40">
       <header className="bg-[#16181D] border-b border-[#2D323E]">
@@ -163,14 +397,19 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            <span className="hidden sm:inline-flex items-center px-2.5 py-1.5 rounded-lg bg-[#1E2128] border border-[#2D323E] text-xs font-semibold text-[#A78BFA]">
+              @{currentUser.username}
+            </span>
             <button
               onClick={loadAll}
+              title="Refresh"
               className="px-2.75 py-2.25 rounded-lg border border-[#2D323E] bg-[#1E2128] hover:border-[#7C3AED]/60 text-[#9CA3AF] hover:text-white transition"
             >
               <RefreshCw className="w-4.5 h-4.5" />
             </button>
             <button
               onClick={() => setActiveTab('dashboard')}
+              title="Open Issues"
               className="relative px-2.75 py-2.25 rounded-lg border border-[#2D323E] bg-[#1E2128] hover:border-[#7C3AED]/60 text-[#9CA3AF] hover:text-white transition"
             >
               <Bell className="w-4.5 h-4.5" />
@@ -181,6 +420,13 @@ export default function App() {
             <div className="px-2.75 py-2.25 rounded-lg border border-[#2D323E] bg-[#1E2128] text-[#9CA3AF]">
               <Sun className="w-4.5 h-4.5" />
             </div>
+            <button
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#2D323E] bg-[#1E2128] hover:border-[#F87171]/60 text-xs font-semibold text-[#9CA3AF] hover:text-[#F87171] transition"
+            >
+              <LogOut className="w-4 h-4" />
+              Logout
+            </button>
           </div>
         </div>
 

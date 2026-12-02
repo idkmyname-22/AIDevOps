@@ -22,12 +22,19 @@ builder.Services.AddHttpClient<OllamaService>();
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("FrontendPolicy", policy =>
-        policy.WithOrigins("http://localhost:5173")
+        policy.WithOrigins("http://localhost:5173", "http://127.0.0.1:5173")
               .AllowAnyHeader()
               .AllowAnyMethod());
 });
 
 var app = builder.Build();
+
+// Skapa SQLite-databasen och alla tabeller (inkl. Users) automatiskt om de saknas
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.EnsureCreated();
+}
 
 if (app.Environment.IsDevelopment())
 {
@@ -35,7 +42,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("FrontendPolicy");
-app.UseHttpsRedirection();
+// app.UseHttpsRedirection(); // Avstängd för lokal HTTP-utveckling på port 5000
 app.UseAuthorization();
 app.MapControllers();
 
