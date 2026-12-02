@@ -1,884 +1,489 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-    Activity,
-    AlertTriangle,
-    Check,
-    CheckCircle2,
-    Cpu,
-    Play,
-    Plus,
-    RefreshCw,
-    Save,
-    Sliders,
-    Trash2,
-    X,
-} from 'lucide-react';
-import type {
-    BuildRun,
-    Pipeline,
-    RegistryResponse,
-    SystemStats,
-} from '../types';
+import { useEffect, useState } from 'react';
+import { Check, CheckCheck, GitPullRequest, Play, Plus, Trash2 } from 'lucide-react';
+import type { BuildRun, Pipeline, RegistryResponse, SystemStats } from '../types';
 
-export interface ModelInfo {
-    name: string;
-    size?: number;
-    modified_at?: string;
+interface PipelinesTabProps {
+  apiBase: string;
+  pipelines: Pipeline[];
+  selectedPipeline: Pipeline | null;
+  selectPipeline: (pipeline: Pipeline) => void;
+  registry: RegistryResponse | null;
+  stats: SystemStats | null;
+  allRunsCount: number;
+  runningPipelineId: number | null;
+  handleRunPipeline: (pipeline: Pipeline) => Promise<void>;
+  inspectedRun: BuildRun | null;
+  testPrompt: string;
+  setTestPrompt: (prompt: string) => void;
+  onOpenCreate: () => void;
+  onReload: () => Promise<void>;
 }
 
-export interface RunRecord {
-    id: number | string;
-    status?: string;
-    errorMessage?: string | null;
-    timestamp?: string;
-    createdAt?: string;
-    durationSeconds?: number;
-    promptInput?: string;
-    rawOutput?: string;
-}
-
-export type {
-    BuildRun,
-    Pipeline,
-    RegistryResponse,
-    SystemStats,
-};
-
-export interface PipelinesTabProps {
-    apiBase: string;
-    pipelines: Pipeline[];
-    selectedPipeline: Pipeline | null;
-    selectPipeline: (pipeline: Pipeline) => void;
-    registry?: (RegistryResponse & { models?: ModelInfo[] }) | null;
-    stats?: SystemStats | null;
-    allRunsCount?: number;
-    runningPipelineId?: string | number | null;
-    handleRunPipeline?: (
-        pipeline: Pipeline,
-        prompt?: string
-    ) => Promise<void> | void;
-    inspectedRun?: RunRecord | null;
-    testPrompt?: string;
-    setTestPrompt?: (value: string) => void;
-    onOpenCreate?: () => void;
-    onReload: () => Promise<void>;
-}
-
-export const PipelinesTab: React.FC<PipelinesTabProps> = ({
-    apiBase,
-    pipelines,
-    selectedPipeline,
-    selectPipeline,
-    registry,
-    runningPipelineId,
-    handleRunPipeline: externalRunPipeline,
-    inspectedRun,
-    testPrompt,
-    setTestPrompt,
-    onOpenCreate,
-    onReload,
-}) => {
-    const [models, setModels] = useState<ModelInfo[]>([]);
-    const [modelName, setModelName] = useState<string>('llama3.2:latest');
-    const [temperature, setTemperature] = useState<string>('0.2');
-    const [maxLatencySeconds, setMaxLatencySeconds] = useState<string>('30');
-    const [prompt, setPrompt] = useState<string>(
-        'Return a valid JSON object with {"status":"ok","summary":"health check passed"}.'
-    );
-    const [saveMethod, setSaveMethod] = useState<'PUT' | 'PATCH'>('PUT');
-    const [isSaving, setIsSaving] = useState<boolean>(false);
-    const [isRunningLocal, setIsRunningLocal] = useState<boolean>(false);
-    const [deletingId, setDeletingId] = useState<string | number | null>(null);
-    const [solvingIssueId, setSolvingIssueId] = useState<string | number | null>(
-        null
-    );
-    const [statusMessage, setStatusMessage] = useState<{
-        type: 'success' | 'error';
-        text: string;
-    } | null>(null);
-    const [lastRunResult, setLastRunResult] = useState<BuildRun | null>(null);
-
-    // Create modal state
-    const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
-    const [newName, setNewName] = useState<string>('');
-    const [newEnvironment, setNewEnvironment] = useState<string>('DEV');
-    const [newModel, setNewModel] = useState<string>('llama3.2:latest');
-    const [newTemp, setNewTemp] = useState<string>('0.2');
-    const [newLatency, setNewLatency] = useState<string>('30');
-    const [isCreating, setIsCreating] = useState<boolean>(false);
-
-    // Sync testPrompt from parent if provided
-    useEffect(() => {
-        if (typeof testPrompt === 'string') {
-            setPrompt(testPrompt);
-        }
-    }, [testPrompt]);
-
-    // Sync form fields when selected pipeline changes
-    useEffect(() => {
-        if (!selectedPipeline) return;
-        setModelName(selectedPipeline.modelName || 'llama3.2:latest');
-        setTemperature(
-            typeof selectedPipeline.temperature === 'number'
-                ? String(selectedPipeline.temperature)
-                : '0.2'
-        );
-        setMaxLatencySeconds(
-            typeof selectedPipeline.maxLatencySeconds === 'number'
-                ? String(selectedPipeline.maxLatencySeconds)
-                : '30'
-        );
-        setStatusMessage(null);
-    }, [selectedPipeline]);
-
-    // Load models from registry prop or backend endpoint
-    useEffect(() => {
-        if (registry?.models && registry.models.length > 0) {
-            setModels(registry.models);
-            setNewModel((prev) => prev || registry.models![0].name);
-            return;
-        }
-
-        let cancelled = false;
-        (async () => {
-            try {
-                const res = await fetch(buildApiUrl(apiBase, '/api/pipelines/models'));
-                if (!res.ok) return;
-                const data = await res.json();
-                if (!cancelled && Array.isArray(data)) {
-                    const normalized: ModelInfo[] = data.map((item: unknown) =>
-                        typeof item === 'string'
-                            ? { name: item }
-                            : (item as ModelInfo)
-                    );
-                    setModels(normalized);
-                    if (normalized.length > 0) {
-                        setNewModel((prev) => prev || normalized[0].name);
-                    }
-                }
-            } catch {
-                // Ignore model fetch errors when offline
-            }
-        })();
-
-        return () => {
-            cancelled = true;
-        };
-    }, [apiBase, registry]);
-
-    const isRunning = useMemo(() => {
-        if (isRunningLocal) return true;
-        if (!selectedPipeline || runningPipelineId == null) return false;
-        return String(runningPipelineId) === String(selectedPipeline.id);
-    }, [isRunningLocal, runningPipelineId, selectedPipeline]);
-
-    const handleSaveConfig = async (methodOverride?: 'PUT' | 'PATCH') => {
-        if (!selectedPipeline) return;
-        const method = methodOverride ?? saveMethod;
-        const pipelineIdStr = String(selectedPipeline.id);
-
-        const parsedTemp = Number.parseFloat(temperature);
-        const parsedLatency = Number.parseFloat(maxLatencySeconds);
-
-        if (Number.isNaN(parsedTemp) || parsedTemp < 0 || parsedTemp > 2) {
-            setStatusMessage({
-                type: 'error',
-                text: 'Temperature must be a valid number between 0 and 2.',
-            });
-            return;
-        }
-
-        if (Number.isNaN(parsedLatency) || parsedLatency <= 0) {
-            setStatusMessage({
-                type: 'error',
-                text: 'Max latency must be greater than 0 seconds.',
-            });
-            return;
-        }
-
-        setIsSaving(true);
-        setStatusMessage(null);
-
-        try {
-            const url = buildApiUrl(
-                apiBase,
-                `/api/pipelines/${encodeURIComponent(pipelineIdStr)}`
-            );
-            const res = await fetch(url, {
-                method,
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    name: selectedPipeline.name,
-                    environment: selectedPipeline.environment || 'DEV',
-                    modelName: modelName.trim(),
-                    temperature: parsedTemp,
-                    maxLatencySeconds: parsedLatency,
-                }),
-            });
-
-            if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(
-                    `HTTP ${res.status} (${res.statusText})${errText ? `: ${errText}` : ''}`
-                );
-            }
-
-            const updated: Pipeline = await res.json();
-            await onReload();
-            selectPipeline({ ...selectedPipeline, ...updated });
-            setStatusMessage({
-                type: 'success',
-                text: `Saved pipeline configuration via ${method}.`,
-            });
-        } catch (err) {
-            setStatusMessage({
-                type: 'error',
-                text:
-                    err instanceof Error ? err.message : 'Failed to save pipeline config.',
-            });
-        } finally {
-            setIsSaving(false);
-        }
-    };
-
-    const handleRunClick = async () => {
-        if (!selectedPipeline) return;
-        const pipelineIdStr = String(selectedPipeline.id);
-
-        setIsRunningLocal(true);
-        setStatusMessage(null);
-
-        try {
-            if (externalRunPipeline) {
-                await externalRunPipeline(selectedPipeline, prompt);
-                await onReload();
-                setStatusMessage({
-                    type: 'success',
-                    text: `Triggered run for "${selectedPipeline.name}".`,
-                });
-                return;
-            }
-
-            const res = await fetch(
-                buildApiUrl(
-                    apiBase,
-                    `/api/pipelines/${encodeURIComponent(pipelineIdStr)}/run`
-                ),
-                {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        prompt,
-                        requireJson: true,
-                        triggeredBy: 'Pipelines UI',
-                    }),
-                }
-            );
-
-            if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(
-                    `HTTP ${res.status} (${res.statusText})${errText ? `: ${errText}` : ''}`
-                );
-            }
-
-            const runData: BuildRun = await res.json();
-            setLastRunResult(runData);
-            await onReload();
-            setStatusMessage({
-                type: runData.status === 'FAILED' ? 'error' : 'success',
-                text: `Run ${runData.runCode ?? runData.id} finished with status: ${runData.status ?? 'DONE'}.`,
-            });
-        } catch (err) {
-            setStatusMessage({
-                type: 'error',
-                text: err instanceof Error ? err.message : 'Failed to run pipeline.',
-            });
-        } finally {
-            setIsRunningLocal(false);
-        }
-    };
-
-    const handleDeletePipeline = async (target: Pipeline) => {
-        if (!window.confirm(`Delete pipeline "${target.name}"?`)) {
-            return;
-        }
-
-        const idStr = String(target.id);
-        setDeletingId(target.id);
-        setStatusMessage(null);
-
-        try {
-            const res = await fetch(
-                buildApiUrl(apiBase, `/api/pipelines/${encodeURIComponent(idStr)}`),
-                { method: 'DELETE' }
-            );
-
-            if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(
-                    `HTTP ${res.status} (${res.statusText})${errText ? `: ${errText}` : ''}`
-                );
-            }
-
-            await onReload();
-            setStatusMessage({
-                type: 'success',
-                text: `Deleted pipeline "${target.name}".`,
-            });
-        } catch (err) {
-            setStatusMessage({
-                type: 'error',
-                text:
-                    err instanceof Error ? err.message : 'Failed to delete pipeline.',
-            });
-        } finally {
-            setDeletingId(null);
-        }
-    };
-
-    const handleSolveIssue = async (issueId: number | string) => {
-        const idStr = String(issueId);
-        setSolvingIssueId(issueId);
-        setStatusMessage(null);
-
-        try {
-            const res = await fetch(
-                buildApiUrl(apiBase, `/api/issues/${encodeURIComponent(idStr)}`),
-                { method: 'DELETE' }
-            );
-
-            if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(
-                    `HTTP ${res.status} (${res.statusText})${errText ? `: ${errText}` : ''}`
-                );
-            }
-
-            await onReload();
-            setStatusMessage({
-                type: 'success',
-                text: `Marked issue #${idStr} as solved and removed it from database.`,
-            });
-        } catch (err) {
-            setStatusMessage({
-                type: 'error',
-                text:
-                    err instanceof Error ? err.message : 'Failed to remove solved issue.',
-            });
-        } finally {
-            setSolvingIssueId(null);
-        }
-    };
-
-    const handleCreatePipeline = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!newName.trim()) {
-            setStatusMessage({ type: 'error', text: 'Pipeline name is required.' });
-            return;
-        }
-
-        setIsCreating(true);
-        setStatusMessage(null);
-
-        try {
-            const res = await fetch(buildApiUrl(apiBase, '/api/pipelines'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    name: newName.trim(),
-                    environment: newEnvironment,
-                    modelName:
-                        newModel.trim() || models[0]?.name || 'llama3.2:latest',
-                    temperature: Number.parseFloat(newTemp) || 0.2,
-                    maxLatencySeconds: Number.parseFloat(newLatency) || 30,
-                }),
-            });
-
-            if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(
-                    `HTTP ${res.status} (${res.statusText})${errText ? `: ${errText}` : ''}`
-                );
-            }
-
-            const created: Pipeline = await res.json();
-            setShowCreateModal(false);
-            setNewName('');
-            await onReload();
-            if (created) {
-                selectPipeline(created);
-            }
-            setStatusMessage({
-                type: 'success',
-                text: `Created pipeline "${created.name}".`,
-            });
-        } catch (err) {
-            setStatusMessage({
-                type: 'error',
-                text:
-                    err instanceof Error ? err.message : 'Failed to create pipeline.',
-            });
-        } finally {
-            setIsCreating(false);
-        }
-    };
-
-    const activeRunDetails = lastRunResult ?? inspectedRun ?? null;
-    const activeIssues = selectedPipeline?.issues ?? [];
-
-    return (
-        <div className="space-y-6 text-slate-200">
-            {/* Top Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#151720] border border-[#262936] rounded-xl p-4">
-                <div className="flex items-center gap-3">
-                    <div className="p-2 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-400">
-                        <Cpu className="w-5 h-5" />
-                    </div>
-                    <div>
-                        <h2 className="text-base font-semibold text-white">
-                            AI Deployment Pipelines
-                        </h2>
-                        <p className="text-xs text-slate-400 font-mono">
-                            {pipelines.length} configured • API:{' '}
-                            {buildApiUrl(apiBase, '/api/pipelines')}
-                        </p>
-                    </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                    <button
-                        type="button"
-                        onClick={() => {
-                            void onReload();
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1c1f2b] hover:bg-[#242838] text-slate-300 border border-[#2c3042] text-xs font-mono transition-colors"
-                    >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        RELOAD
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setShowCreateModal(true);
-                            onOpenCreate?.();
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/40 text-xs font-mono font-semibold transition-colors"
-                    >
-                        <Plus className="w-3.5 h-3.5" />
-                        CREATE
-                    </button>
-                </div>
-            </div>
-
-            {/* Status Banner */}
-            {statusMessage && (
-                <div
-                    className={`flex items-center gap-2.5 px-4 py-3 rounded-xl border text-xs font-mono ${statusMessage.type === 'success'
-                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                            : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                        }`}
-                >
-                    {statusMessage.type === 'success' ? (
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    ) : (
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
-                    )}
-                    <span className="break-all">{statusMessage.text}</span>
-                </div>
-            )}
-
-            {/* Main Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                {/* Pipeline List */}
-                <div className="lg:col-span-4 bg-[#151720] border border-[#262936] rounded-xl p-4 space-y-2.5">
-                    <div className="text-xs font-mono uppercase tracking-wider text-slate-400 mb-2">
-                        Pipelines
-                    </div>
-
-                    {pipelines.length === 0 ? (
-                        <div className="text-xs text-slate-400 py-6 text-center border border-dashed border-[#2a2d3a] rounded-lg">
-                            No pipelines found. Click <strong>CREATE</strong> to add one.
-                        </div>
-                    ) : (
-                        pipelines.map((p) => {
-                            const isSelected =
-                                selectedPipeline && String(selectedPipeline.id) === String(p.id);
-                            const isDeletingThis = String(deletingId) === String(p.id);
-                            return (
-                                <div
-                                    key={String(p.id)}
-                                    onClick={() => selectPipeline(p)}
-                                    className={`flex items-center justify-between gap-2 p-3 rounded-lg border cursor-pointer transition-colors ${isSelected
-                                            ? 'bg-indigo-500/15 border-indigo-500/50 text-white'
-                                            : 'bg-[#101116] border-[#242734] hover:border-[#34394d] text-slate-300'
-                                        }`}
-                                >
-                                    <div className="min-w-0">
-                                        <div className="text-sm font-medium truncate">{p.name}</div>
-                                        <div className="text-[11px] font-mono text-slate-400 truncate">
-                                            {p.environment || 'DEV'} • {p.modelName || 'llama3.2:latest'}
-                                        </div>
-                                    </div>
-
-                                    <button
-                                        type="button"
-                                        disabled={isDeletingThis}
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleDeletePipeline(p);
-                                        }}
-                                        title="Delete pipeline"
-                                        className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 transition-colors"
-                                    >
-                                        <Trash2 className="w-4 h-4" />
-                                    </button>
-                                </div>
-                            );
-                        })
-                    )}
-                </div>
-
-                {/* Config & Run Panel */}
-                <div className="lg:col-span-8 space-y-6">
-                    {!selectedPipeline ? (
-                        <div className="bg-[#151720] border border-[#262936] rounded-xl p-8 text-center text-sm text-slate-400">
-                            Select a pipeline from the list to configure or run it.
-                        </div>
-                    ) : (
-                        <>
-                            {/* Configuration Card */}
-                            <div className="bg-[#151720] border border-[#262936] rounded-xl p-5 space-y-4">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2">
-                                        <Sliders className="w-4 h-4 text-indigo-400" />
-                                        <h3 className="text-sm font-semibold text-white">
-                                            AI Configuration — {selectedPipeline.name} (ID:{' '}
-                                            {selectedPipeline.id})
-                                        </h3>
-                                    </div>
-
-                                    <div className="flex items-center gap-1.5 text-xs font-mono">
-                                        <button
-                                            type="button"
-                                            onClick={() => setSaveMethod('PUT')}
-                                            className={`px-2 py-1 rounded border ${saveMethod === 'PUT'
-                                                    ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-200'
-                                                    : 'bg-[#101116] border-[#262936] text-slate-400'
-                                                }`}
-                                        >
-                                            PUT
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setSaveMethod('PATCH')}
-                                            className={`px-2 py-1 rounded border ${saveMethod === 'PATCH'
-                                                    ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-200'
-                                                    : 'bg-[#101116] border-[#262936] text-slate-400'
-                                                }`}
-                                        >
-                                            PATCH
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                    <div>
-                                        <label className="block text-xs font-mono text-slate-400 mb-1.5">
-                                            Model Name
-                                        </label>
-                                        <input
-                                            type="text"
-                                            list="ollama-model-options"
-                                            value={modelName}
-                                            onChange={(e) => setModelName(e.target.value)}
-                                            className="w-full bg-[#101116] border border-[#2a2d3a] focus:border-indigo-500 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 outline-none"
-                                        />
-                                        <datalist id="ollama-model-options">
-                                            {models.map((m) => (
-                                                <option key={m.name} value={m.name} />
-                                            ))}
-                                        </datalist>
-                                    </div>
-
-                                    <div>
-                                        <label className="block text-xs font-mono text-slate-400 mb-1.5">
-                                            Temperature
-                                        </label>
-                                        <input
-                                            type="number"
-                                            step="0.1"
-                                            min="0"
-                                            max="2"
-                                            value={temperature}
-                                            onChange={(e) => setTemperature(e.target.value)}
-                                            className="w-full bg-[#101116] border border-[#2a2d3a] focus:border-indigo-500 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 outline-none"
-                                        />
-                                    </div>
-
-                                    <div>
-                                        <label className="block text-xs font-mono text-slate-400 mb-1.5">
-                                            Max Latency (s)
-                                        </label>
-                                        <input
-                                            type="number"
-                                            step="1"
-                                            min="1"
-                                            value={maxLatencySeconds}
-                                            onChange={(e) => setMaxLatencySeconds(e.target.value)}
-                                            className="w-full bg-[#101116] border border-[#2a2d3a] focus:border-indigo-500 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 outline-none"
-                                        />
-                                    </div>
-                                </div>
-
-                                <div className="flex justify-end pt-1">
-                                    <button
-                                        type="button"
-                                        disabled={isSaving}
-                                        onClick={() => void handleSaveConfig()}
-                                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-mono font-semibold transition-colors"
-                                    >
-                                        <Save className="w-3.5 h-3.5" />
-                                        {isSaving
-                                            ? 'SAVING...'
-                                            : `SAVE CONFIG (${saveMethod})`}
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* Test Prompt & Trigger Run Card */}
-                            <div className="bg-[#151720] border border-[#262936] rounded-xl p-5 space-y-3">
-                                <div className="flex items-center justify-between">
-                                    <div className="flex items-center gap-2">
-                                        <Activity className="w-4 h-4 text-emerald-400" />
-                                        <h3 className="text-sm font-semibold text-white">
-                                            Test Prompt & Execution
-                                        </h3>
-                                    </div>
-
-                                    <button
-                                        type="button"
-                                        disabled={isRunning}
-                                        onClick={() => void handleRunClick()}
-                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-mono font-semibold transition-colors"
-                                    >
-                                        <Play className="w-3.5 h-3.5" />
-                                        {isRunning ? 'RUNNING...' : 'RUN PIPELINE'}
-                                    </button>
-                                </div>
-
-                                <textarea
-                                    rows={3}
-                                    value={prompt}
-                                    onChange={(e) => {
-                                        setPrompt(e.target.value);
-                                        setTestPrompt?.(e.target.value);
-                                    }}
-                                    className="w-full mt-3 bg-[#101116] border border-[#2a2d3a] focus:border-indigo-500 rounded-lg p-3 text-xs font-mono text-slate-200 outline-none resize-y"
-                                />
-
-                                {activeRunDetails && (
-                                    <div className="mt-3 p-3 rounded-lg bg-[#101116] border border-[#262936] text-xs font-mono space-y-1.5">
-                                        <div className="flex items-center justify-between text-slate-400">
-                                            <span>Run ID: {activeRunDetails.id}</span>
-                                            <span>Status: {activeRunDetails.status ?? 'UNKNOWN'}</span>
-                                        </div>
-                                        {activeRunDetails.errorMessage && (
-                                            <div className="text-rose-400">
-                                                Error: {activeRunDetails.errorMessage}
-                                            </div>
-                                        )}
-                                        {activeRunDetails.rawOutput && (
-                                            <pre className="text-slate-300 whitespace-pre-wrap wrap-break-word max-h-48 overflow-auto pt-1">
-                                                {activeRunDetails.rawOutput}
-                                            </pre>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-
-                            {/* Active Issues Card */}
-                            <div className="bg-[#151720] border border-[#262936] rounded-xl p-5 space-y-3">
-                                <div className="flex items-center justify-between">
-                                    <div className="flex items-center gap-2">
-                                        <AlertTriangle className="w-4 h-4 text-amber-400" />
-                                        <h3 className="text-sm font-semibold text-white">
-                                            Active Issues ({activeIssues.length})
-                                        </h3>
-                                    </div>
-                                </div>
-
-                                {activeIssues.length === 0 ? (
-                                    <div className="text-xs font-mono text-slate-400 py-4 text-center border border-dashed border-[#2a2d3a] rounded-lg">
-                                        No active issues for this pipeline.
-                                    </div>
-                                ) : (
-                                    <div className="space-y-2">
-                                        {activeIssues.map((issue) => {
-                                            const isSolvingThis =
-                                                String(solvingIssueId) === String(issue.id);
-                                            return (
-                                                <div
-                                                    key={String(issue.id)}
-                                                    className="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#101116] border border-[#242734]"
-                                                >
-                                                    <div className="min-w-0">
-                                                        <div className="flex items-center gap-2">
-                                                            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-mono">
-                                                                {issue.severity || 'CRITICAL'}
-                                                            </span>
-                                                            <span className="text-xs font-mono text-slate-400">
-                                                                #{issue.id}
-                                                            </span>
-                                                        </div>
-                                                        <div className="text-xs font-mono text-slate-200 mt-1 wrap-break-word">
-                                                            {issue.title}
-                                                        </div>
-                                                    </div>
-
-                                                    <button
-                                                        type="button"
-                                                        disabled={isSolvingThis}
-                                                        onClick={() => void handleSolveIssue(issue.id)}
-                                                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 disabled:opacity-50 text-xs font-mono font-semibold transition-colors"
-                                                    >
-                                                        <Check className="w-3.5 h-3.5" />
-                                                        {isSolvingThis ? 'SOLVING...' : 'SOLVED'}
-                                                    </button>
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-                            </div>
-                        </>
-                    )}
-                </div>
-            </div>
-
-            {/* Create Pipeline Modal */}
-            {showCreateModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-                    <form
-                        onSubmit={(e) => void handleCreatePipeline(e)}
-                        className="w-full max-w-md bg-[#151720] border border-[#2a2e3f] rounded-xl p-5 space-y-4"
-                    >
-                        <div className="flex items-center justify-between">
-                            <h3 className="text-sm font-semibold text-white">
-                                Create Pipeline
-                            </h3>
-                            <button
-                                type="button"
-                                onClick={() => setShowCreateModal(false)}
-                                className="p-1 text-slate-400 hover:text-white"
-                            >
-                                <X className="w-4 h-4" />
-                            </button>
-                        </div>
-
-                        <div>
-                            <label className="block text-xs font-mono text-slate-400 mb-1">
-                                Name
-                            </label>
-                            <input
-                                type="text"
-                                required
-                                value={newName}
-                                onChange={(e) => setNewName(e.target.value)}
-                                placeholder="e.g. PR Reviewer"
-                                className="w-full bg-[#101116] border border-[#2a2d3a] rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
-                            />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className="block text-xs font-mono text-slate-400 mb-1">
-                                    Environment
-                                </label>
-                                <select
-                                    value={newEnvironment}
-                                    onChange={(e) => setNewEnvironment(e.target.value)}
-                                    className="w-full bg-[#101116] border border-[#2a2d3a] rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
-                                >
-                                    <option value="DEV">DEV</option>
-                                    <option value="STAGING">STAGING</option>
-                                    <option value="PROD">PROD</option>
-                                </select>
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-mono text-slate-400 mb-1">
-                                    Model
-                                </label>
-                                <input
-                                    type="text"
-                                    value={newModel}
-                                    onChange={(e) => setNewModel(e.target.value)}
-                                    className="w-full bg-[#101116] border border-[#2a2d3a] rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
-                                />
-                            </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className="block text-xs font-mono text-slate-400 mb-1">
-                                    Temperature
-                                </label>
-                                <input
-                                    type="number"
-                                    step="0.1"
-                                    value={newTemp}
-                                    onChange={(e) => setNewTemp(e.target.value)}
-                                    className="w-full bg-[#101116] border border-[#2a2d3a] rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-mono text-slate-400 mb-1">
-                                    Max Latency (s)
-                                </label>
-                                <input
-                                    type="number"
-                                    step="1"
-                                    value={newLatency}
-                                    onChange={(e) => setNewLatency(e.target.value)}
-                                    className="w-full bg-[#101116] border border-[#2a2d3a] rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
-                                />
-                            </div>
-                        </div>
-
-                        <div className="flex justify-end gap-2 pt-2">
-                            <button
-                                type="button"
-                                onClick={() => setShowCreateModal(false)}
-                                className="px-3 py-1.5 rounded-lg bg-[#1c1f2b] text-slate-300 text-xs font-mono"
-                            >
-                                CANCEL
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={isCreating}
-                                className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-mono font-semibold"
-                            >
-                                {isCreating ? 'CREATING...' : 'CREATE'}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            )}
+export function PipelinesTab({
+  apiBase,
+  pipelines,
+  selectedPipeline,
+  selectPipeline,
+  registry,
+  allRunsCount,
+  runningPipelineId,
+  handleRunPipeline,
+  inspectedRun,
+  testPrompt,
+  setTestPrompt,
+  onOpenCreate,
+  onReload,
+}: PipelinesTabProps) {
+  const [editModel, setEditModel] = useState('');
+  const [editTemp, setEditTemp] = useState(0.2);
+  const [editLatency, setEditLatency] = useState(5.0);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [resolvingIds, setResolvingIds] = useState<number[]>([]);
+
+  useEffect(() => {
+    if (selectedPipeline) {
+      setEditModel(selectedPipeline.modelName);
+      setEditTemp(selectedPipeline.temperature);
+      setEditLatency(selectedPipeline.maxLatencySeconds);
+      setSavedNotice(false);
+    }
+  }, [selectedPipeline]);
+
+  const handleSaveConfig = async () => {
+    if (!selectedPipeline) return;
+    setSavingConfig(true);
+    setSavedNotice(false);
+    try {
+      await fetch(`${apiBase}/${selectedPipeline.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: selectedPipeline.name,
+          environment: selectedPipeline.environment,
+          modelName: editModel,
+          temperature: Number(editTemp),
+          maxLatencySeconds: Number(editLatency),
+        }),
+      });
+      await onReload();
+      setSavedNotice(true);
+      setTimeout(() => setSavedNotice(false), 2500);
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    if (!window.confirm('Delete this pipeline and its run history?')) return;
+    await fetch(`${apiBase}/${id}`, { method: 'DELETE' });
+    await onReload();
+  };
+
+  const sendCloseIssue = async (issueId: number) => {
+    const candidates: Array<{ url: string; method: string }> = [
+      { url: `${apiBase}/issues/${issueId}/close`, method: 'PUT' },
+      { url: `${apiBase}/issues/${issueId}/close`, method: 'POST' },
+      { url: `${apiBase}/issues/${issueId}/resolve`, method: 'PUT' },
+      { url: `${apiBase}/issues/${issueId}/resolve`, method: 'POST' },
+      { url: `${apiBase}/issues/${issueId}`, method: 'DELETE' },
+    ];
+
+    for (const candidate of candidates) {
+      const res = await fetch(candidate.url, { method: candidate.method });
+      if (res.ok) return;
+      if (res.status !== 404 && res.status !== 405) {
+        throw new Error(`Failed with status ${res.status}`);
+      }
+    }
+  };
+
+  const handleResolveIssue = async (issueId: number) => {
+    setResolvingIds((prev) => [...prev, issueId]);
+    try {
+      await sendCloseIssue(issueId);
+      await onReload();
+    } finally {
+      setResolvingIds((prev) => prev.filter((id) => id !== issueId));
+    }
+  };
+
+  const handleResolveAllIssues = async () => {
+    if (!selectedPipeline) return;
+    const open = selectedPipeline.issues.filter((i) => !i.isClosed);
+    if (open.length === 0) return;
+
+    const ids = open.map((i) => i.id);
+    setResolvingIds((prev) => [...prev, ...ids]);
+    try {
+      await Promise.all(ids.map((id) => sendCloseIssue(id)));
+      await onReload();
+    } finally {
+      setResolvingIds((prev) => prev.filter((id) => !ids.includes(id)));
+    }
+  };
+
+  const handleMergePr = async (prId: number) => {
+    const candidates: Array<{ url: string; method: string }> = [
+      { url: `${apiBase}/pull-requests/${prId}/merge`, method: 'PUT' },
+      { url: `${apiBase}/pull-requests/${prId}/merge`, method: 'POST' },
+      { url: `${apiBase}/prs/${prId}/merge`, method: 'PUT' },
+      { url: `${apiBase}/prs/${prId}/merge`, method: 'POST' },
+    ];
+
+    for (const candidate of candidates) {
+      const res = await fetch(candidate.url, { method: candidate.method });
+      if (res.ok) break;
+    }
+    await onReload();
+  };
+
+  const activeRun = inspectedRun ?? selectedPipeline?.buildRuns[0] ?? null;
+  const availableModels = registry?.models ?? [];
+  const openIssues = selectedPipeline?.issues.filter((i) => !i.isClosed) ?? [];
+  const openPrs = selectedPipeline?.pullRequests ?? [];
+
+  return (
+    <div className="space-y-5">
+      {/* Header Bar */}
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-sm font-semibold text-[#FAFAFA]">Pipelines</h2>
+          <p className="text-xs text-[#71717A]">
+            {pipelines.length} configured • {allRunsCount} total runs
+          </p>
         </div>
-    );
-};
+        <button
+          type="button"
+          onClick={onOpenCreate}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] text-xs font-semibold text-[#09090B] transition"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          New pipeline
+        </button>
+      </div>
 
-function buildApiUrl(apiBase: string, path: string): string {
-    const cleanBase = apiBase
-        .trim()
-        .replace(/\/+$/, '')
-        .replace(/\/api\/pipelines$/i, '')
-        .replace(/\/api$/i, '');
-    const cleanPath = path.startsWith('/') ? path : `/${path}`;
-    return `${cleanBase}${cleanPath}`;
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left List */}
+        <div className="lg:col-span-4 bg-[#111113] border border-[#27272A] rounded-xl divide-y divide-[#27272A] overflow-hidden h-fit">
+          {pipelines.map((p) => {
+            const isSelected = selectedPipeline?.id === p.id;
+            const pOpenIssues = p.issues.filter((i) => !i.isClosed).length;
+            return (
+              <div
+                key={p.id}
+                onClick={() => selectPipeline(p)}
+                className={`p-3.5 cursor-pointer flex items-center justify-between gap-3 transition ${
+                  isSelected ? 'bg-[#18181B]' : 'hover:bg-[#18181B]/50'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-[#FAFAFA] truncate">{p.name}</span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#27272A] text-[#A1A1AA]">
+                      {p.environment}
+                    </span>
+                    {pOpenIssues > 0 && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#2A1E0A] text-[#FBBF24]">
+                        {pOpenIssues} issue{pOpenIssues > 1 ? 's' : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] font-mono text-[#71717A] mt-0.5 truncate">
+                    {p.modelName} • temp {p.temperature} • max {p.maxLatencySeconds}s
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDelete(p.id);
+                  }}
+                  title="Delete pipeline"
+                  className="p-1.5 rounded text-[#71717A] hover:text-[#FCA5A5] transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Right Runner, Config, Output & Issues */}
+        <div className="lg:col-span-8 space-y-5">
+          {selectedPipeline ? (
+            <>
+              <div className="bg-[#111113] border border-[#27272A] rounded-xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#FAFAFA]">{selectedPipeline.name}</h3>
+                    <p className="text-xs font-mono text-[#71717A]">
+                      {selectedPipeline.environment} • {selectedPipeline.buildRuns.length} runs
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={runningPipelineId === selectedPipeline.id}
+                    onClick={() => handleRunPipeline(selectedPipeline)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#E4E4E7] disabled:opacity-50 text-xs font-semibold text-[#09090B] transition"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    {runningPipelineId === selectedPipeline.id ? 'Running...' : 'Execute'}
+                  </button>
+                </div>
+
+                {/* Model, Temperature & Max Latency Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#27272A]">
+                  <div>
+                    <label className="block text-[11px] text-[#71717A] mb-1">Model</label>
+                    {availableModels.length > 0 ? (
+                      <select
+                        value={editModel}
+                        onChange={(e) => setEditModel(e.target.value)}
+                        className="w-full rounded-lg bg-[#09090B] border border-[#27272A] focus:border-[#52525B] px-2.5 py-1.5 text-xs font-mono text-[#FAFAFA] outline-none"
+                      >
+                        {!availableModels.some((m) => m.name === editModel) && editModel && (
+                          <option value={editModel}>{editModel}</option>
+                        )}
+                        {availableModels.map((m) => (
+                          <option key={m.name} value={m.name}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={editModel}
+                        onChange={(e) => setEditModel(e.target.value)}
+                        className="w-full rounded-lg bg-[#09090B] border border-[#27272A] focus:border-[#52525B] px-2.5 py-1.5 text-xs font-mono text-[#FAFAFA] outline-none"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-[#71717A] mb-1">
+                      <span>Temperature</span>
+                      <span className="font-mono text-[#D4D4D8]">{editTemp.toFixed(1)}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={0}
+                        max={1.5}
+                        step={0.1}
+                        value={editTemp}
+                        onChange={(e) => setEditTemp(Number(e.target.value))}
+                        className="w-full accent-[#FAFAFA] cursor-pointer"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        max={2}
+                        step={0.1}
+                        value={editTemp}
+                        onChange={(e) => setEditTemp(Number(e.target.value))}
+                        className="w-16 rounded-lg bg-[#09090B] border border-[#27272A] px-2 py-1 text-xs font-mono text-[#FAFAFA] outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-[#71717A] mb-1">
+                      <span>Max latency (s)</span>
+                      <span className="font-mono text-[#D4D4D8]">{editLatency.toFixed(1)}s</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={1}
+                        max={60}
+                        step={0.5}
+                        value={editLatency}
+                        onChange={(e) => setEditLatency(Number(e.target.value))}
+                        className="w-full accent-[#FAFAFA] cursor-pointer"
+                      />
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={300}
+                        step={0.5}
+                        value={editLatency}
+                        onChange={(e) => setEditLatency(Number(e.target.value))}
+                        className="w-16 rounded-lg bg-[#09090B] border border-[#27272A] px-2 py-1 text-xs font-mono text-[#FAFAFA] outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5">
+                  {savedNotice && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#4ADE80]">
+                      <Check className="w-3.5 h-3.5" />
+                      Saved
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={savingConfig}
+                    onClick={handleSaveConfig}
+                    className="px-3 py-1.5 rounded-lg bg-[#18181B] border border-[#27272A] hover:border-[#3F3F46] disabled:opacity-50 text-xs font-medium text-[#FAFAFA] transition"
+                  >
+                    {savingConfig ? 'Saving...' : 'Save parameters'}
+                  </button>
+                </div>
+
+                {/* Test Payload */}
+                <div className="pt-2 border-t border-[#27272A]">
+                  <label className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
+                    Test payload
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={testPrompt}
+                    onChange={(e) => setTestPrompt(e.target.value)}
+                    className="w-full rounded-lg bg-[#09090B] border border-[#27272A] focus:border-[#52525B] p-3 text-xs font-mono text-[#FAFAFA] outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Latest Run Output */}
+              <div className="bg-[#111113] border border-[#27272A] rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-[#FAFAFA]">Output & trace</h3>
+                  {activeRun && (
+                    <span className="text-[11px] font-mono text-[#71717A]">
+                      {activeRun.runCode || `#${activeRun.id}`} • {activeRun.status} •{' '}
+                      {activeRun.durationSeconds.toFixed(2)}s
+                    </span>
+                  )}
+                </div>
+
+                {activeRun ? (
+                  <div className="space-y-3">
+                    <pre className="p-3 rounded-lg bg-[#09090B] border border-[#27272A] text-xs font-mono text-[#D4D4D8] overflow-x-auto whitespace-pre-wrap">
+                      {activeRun.rawOutput || activeRun.errorMessage || '(empty output)'}
+                    </pre>
+                    {activeRun.aiInsight && (
+                      <div className="p-3 rounded-lg bg-[#18181B] border border-[#27272A] text-xs text-[#A1A1AA] space-y-1">
+                        <div>
+                          <span className="font-semibold text-[#FAFAFA]">Root cause: </span>
+                          {activeRun.aiInsight.rootCause}
+                        </div>
+                        <div>
+                          <span className="font-semibold text-[#D4D4D8]">Recommendation: </span>
+                          {activeRun.aiInsight.recommendation}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#71717A]">No runs recorded for this pipeline.</p>
+                )}
+              </div>
+
+              {/* Open Issues & Pull Requests */}
+              <div className="bg-[#111113] border border-[#27272A] rounded-xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-semibold text-[#FAFAFA]">
+                      Open issues ({openIssues.length})
+                    </h3>
+                    <p className="text-[11px] text-[#71717A]">
+                      Failures logged from latency or schema violations
+                    </p>
+                  </div>
+
+                  {openIssues.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={resolvingIds.length > 0}
+                      onClick={handleResolveAllIssues}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#052E16] border border-[#14532D] hover:bg-[#064E3B] disabled:opacity-50 text-xs font-medium text-[#4ADE80] transition"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      {resolvingIds.length > 0 ? 'Resolving...' : 'Resolve all'}
+                    </button>
+                  )}
+                </div>
+
+                {openIssues.length === 0 ? (
+                  <p className="text-xs text-[#71717A]">No open issues for this pipeline.</p>
+                ) : (
+                  <div className="divide-y divide-[#27272A] border border-[#27272A] rounded-lg overflow-hidden">
+                    {openIssues.map((issue) => {
+                      const isBusy = resolvingIds.includes(issue.id);
+                      return (
+                        <div
+                          key={issue.id}
+                          className="p-3 bg-[#09090B] flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#2A1E0A] text-[#FBBF24]">
+                                {issue.severity}
+                              </span>
+                              <span className="font-medium text-[#FAFAFA] truncate">
+                                {issue.title}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-[#71717A] mt-0.5">
+                              #{issue.id} • {new Date(issue.createdAt).toLocaleString()}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleResolveIssue(issue.id)}
+                            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#18181B] border border-[#27272A] hover:border-[#4ADE80]/50 hover:text-[#4ADE80] disabled:opacity-50 text-[11px] font-medium text-[#D4D4D8] transition"
+                          >
+                            <Check className="w-3 h-3" />
+                            {isBusy ? 'Closing...' : 'Resolve'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {openPrs.length > 0 && (
+                  <div className="pt-3 border-t border-[#27272A] space-y-2">
+                    <div className="text-xs font-semibold text-[#FAFAFA]">
+                      Pull requests ({openPrs.length})
+                    </div>
+                    <div className="divide-y divide-[#27272A] border border-[#27272A] rounded-lg overflow-hidden">
+                      {openPrs.map((pr) => (
+                        <div
+                          key={pr.id}
+                          className="p-3 bg-[#09090B] flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <GitPullRequest className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
+                            <span className="text-[#FAFAFA] truncate">{pr.title}</span>
+                            <span className="text-[10px] font-mono text-[#71717A]">#{pr.id}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleMergePr(pr.id)}
+                            className="shrink-0 px-2.5 py-1 rounded bg-[#18181B] border border-[#27272A] hover:border-[#3F3F46] text-[11px] font-medium text-[#D4D4D8] transition"
+                          >
+                            Merge
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="bg-[#111113] border border-[#27272A] rounded-xl p-6 text-xs text-[#71717A]">
+              Select or create a pipeline to run checks.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
-
-export default PipelinesTab;
