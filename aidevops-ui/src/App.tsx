@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import * as signalR from '@microsoft/signalr';
 import {
   AlertCircle,
   Bell,
@@ -13,7 +14,7 @@ import { SettingsTab } from './components/SettingsTab';
 import { UsersTab } from './components/UsersTab';
 import { PipeGuardLogo } from './components/PipeGuardLogo';
 
-const SERVER_BASE = 'http://localhost:5000';
+const SERVER_BASE = `http://${window.location.hostname}:5000`;
 const API_BASE = `${SERVER_BASE}/api/pipelines`;
 const AUTH_BASE = `${SERVER_BASE}/api/auth`;
 
@@ -95,6 +96,32 @@ export default function App() {
     if (currentUser) {
       void loadAll();
     }
+  }, [currentUser, loadAll]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const connection = new signalR.HubConnectionBuilder()
+      .withUrl(`${SERVER_BASE}/hubs/pipelines`)
+      .withAutomaticReconnect()
+      .build();
+
+    connection.on('RunStarted', (pipelineId: number) => {
+      setRunningPipelineId(pipelineId);
+    });
+
+    connection.on('DataUpdated', () => {
+      setRunningPipelineId(null);
+      void loadAll();
+    });
+
+    connection
+      .start()
+      .catch((err) => console.error('SignalR connection failed:', err));
+
+    return () => {
+      void connection.stop();
+    };
   }, [currentUser, loadAll]);
 
   useEffect(() => {
@@ -609,4 +636,4 @@ export default function App() {
       )}
     </div>
   );
-} 
+}

@@ -1,8 +1,10 @@
 using System.Text.Json;
 using AIDevOps.Api.Data;
+using AIDevOps.Api.Hubs;
 using AIDevOps.Api.Models;
 using AIDevOps.Api.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 namespace AIDevOps.Api.Controllers;
@@ -13,11 +15,13 @@ public class PipelinesController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly OllamaService _ollama;
+    private readonly IHubContext<PipelineHub> _hub;
 
-    public PipelinesController(AppDbContext db, OllamaService ollama)
+    public PipelinesController(AppDbContext db, OllamaService ollama, IHubContext<PipelineHub> hub)
     {
         _db = db;
         _ollama = ollama;
+        _hub = hub;
     }
 
     // GET: api/pipelines
@@ -66,6 +70,8 @@ public class PipelinesController : ControllerBase
         _db.Pipelines.Add(pipeline);
         await _db.SaveChangesAsync();
 
+        await _hub.Clients.All.SendAsync("DataUpdated");
+
         return CreatedAtAction(nameof(GetAll), new { id = pipeline.Id }, pipeline);
     }
 
@@ -83,6 +89,8 @@ public class PipelinesController : ControllerBase
         if (dto.MaxLatencySeconds.HasValue) pipeline.MaxLatencySeconds = dto.MaxLatencySeconds.Value;
 
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("DataUpdated");
+
         return Ok(pipeline);
     }
 
@@ -119,6 +127,7 @@ public class PipelinesController : ControllerBase
 
         _db.Pipelines.Remove(pipeline);
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("DataUpdated");
 
         return NoContent();
     }
@@ -134,6 +143,7 @@ public class PipelinesController : ControllerBase
 
         _db.Issues.Remove(issue);
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("DataUpdated");
 
         return NoContent();
     }
@@ -145,6 +155,9 @@ public class PipelinesController : ControllerBase
         var pipeline = await _db.Pipelines.FindAsync(id);
         if (pipeline == null)
             return NotFound(new { error = $"Pipeline with id {id} not found." });
+
+        // Meddela alla anslutna enheter direkt att en körning har startat
+        await _hub.Clients.All.SendAsync("RunStarted", id);
 
         var result = await _ollama.GenerateAsync(
             pipeline.ModelName,
@@ -232,6 +245,9 @@ public class PipelinesController : ControllerBase
             buildRun.AiInsight = insight;
         }
 
+        // Meddela alla anslutna enheter att körningen är klar och ny data finns
+        await _hub.Clients.All.SendAsync("DataUpdated");
+
         return Ok(buildRun);
     }
 
@@ -268,7 +284,10 @@ public class PipelinesController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(dto.ModelName)) return BadRequest("ModelName required");
         var ok = await _ollama.PullModelAsync(dto.ModelName);
-        return ok ? Ok(new { pulled = dto.ModelName }) : StatusCode(502, "Ollama pull failed");
+        if (!ok) return StatusCode(502, "Ollama pull failed");
+
+        await _hub.Clients.All.SendAsync("DataUpdated");
+        return Ok(new { pulled = dto.ModelName });
     }
 
     // DELETE: api/pipelines/registry/{modelName}
@@ -276,7 +295,10 @@ public class PipelinesController : ControllerBase
     public async Task<IActionResult> DeleteModel(string modelName)
     {
         var ok = await _ollama.DeleteModelAsync(Uri.UnescapeDataString(modelName));
-        return ok ? Ok() : StatusCode(502, "Ollama delete failed");
+        if (!ok) return StatusCode(502, "Ollama delete failed");
+
+        await _hub.Clients.All.SendAsync("DataUpdated");
+        return Ok();
     }
 
     // GET: api/pipelines/system-stats (Settings-vyn)
@@ -313,6 +335,8 @@ public class PipelinesController : ControllerBase
         var oldRuns = await _db.BuildRuns.Where(b => b.CreatedAt < cutoff).ToListAsync();
         _db.BuildRuns.RemoveRange(oldRuns);
         await _db.SaveChangesAsync();
+
+        await _hub.Clients.All.SendAsync("DataUpdated");
         return Ok(new { deleted = oldRuns.Count });
     }
 }
