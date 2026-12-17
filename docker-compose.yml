@@ -1,0 +1,34 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: pipeguard-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+  backend:
+    build:
+      context: ./AIDevOps.Api
+    container_name: pipeguard-backend
+    ports:
+      - "5000:5000"
+    environment:
+      - Ollama__BaseUrl=http://ollama:11434
+    depends_on:
+      - ollama
+    volumes:
+      - sqlite_data:/app/data
+
+  frontend:
+    build:
+      context: ./aidevops-ui
+    container_name: pipeguard-frontend
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+
+volumes:
+  ollama_data:
+  sqlite_data:
