@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("AIDevOps.Api")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+3754dd886cdd91d04abdab474e89f905f4112706")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+56aba73cd9eb50bcf1f2ea0ccdbadfad5ac31d96")]
 [assembly: System.Reflection.AssemblyProductAttribute("AIDevOps.Api")]
 [assembly: System.Reflection.AssemblyTitleAttribute("AIDevOps.Api")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

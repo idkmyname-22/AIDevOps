@@ -52,6 +52,8 @@ export default function App() {
   const [selectedPipelineId, setSelectedPipelineId] = useState<number | null>(null);
   const [inspectedRun, setInspectedRun] = useState<BuildRun | null>(null);
   const [runningPipelineId, setRunningPipelineId] = useState<number | null>(null);
+  const [runStartTime, setRunStartTime] = useState<number | null>(null);
+  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState<number>(0);
   const [strictJson, setStrictJson] = useState(true);
   const [testPrompt, setTestPrompt] = useState(
     'Return a valid JSON object with keys "status" and "summary".'
@@ -108,11 +110,15 @@ export default function App() {
 
     connection.on('RunStarted', (pipelineId: number) => {
       setRunningPipelineId(pipelineId);
+      setRunStartTime(Date.now());
+      setLiveElapsedSeconds(0);
     });
 
-    connection.on('DataUpdated', () => {
+    connection.on('DataUpdated', async () => {
+      await loadAll();
       setRunningPipelineId(null);
-      void loadAll();
+      setRunStartTime(null);
+      setLiveElapsedSeconds(0);
     });
 
     connection
@@ -123,6 +129,14 @@ export default function App() {
       void connection.stop();
     };
   }, [currentUser, loadAll]);
+
+  useEffect(() => {
+    if (!runningPipelineId || !runStartTime) return;
+    const timer = setInterval(() => {
+      setLiveElapsedSeconds(Number(((Date.now() - runStartTime) / 1000).toFixed(1)));
+    }, 100);
+    return () => clearInterval(timer);
+  }, [runningPipelineId, runStartTime]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -200,6 +214,8 @@ export default function App() {
 
   const handleRunPipeline = async (pipeline: Pipeline) => {
     setRunningPipelineId(pipeline.id);
+    setRunStartTime(Date.now());
+    setLiveElapsedSeconds(0);
     try {
       const res = await fetch(`${API_BASE}/${pipeline.id}/run`, {
         method: 'POST',
@@ -217,6 +233,8 @@ export default function App() {
       setError(e instanceof Error ? e.message : 'Run failed');
     } finally {
       setRunningPipelineId(null);
+      setRunStartTime(null);
+      setLiveElapsedSeconds(0);
     }
   };
 
@@ -258,22 +276,30 @@ export default function App() {
 
   const { chartSeries, maxYLabel } = useMemo(() => {
     const colors = ['#10B981', '#F59E0B', '#3B82F6', '#E4E4E7'];
-    const scaleMax = Math.ceil(Math.max(10, ...allRuns.map((r) => r.durationSeconds)) / 2) * 2;
+    const scaleMax =
+      Math.ceil(Math.max(10, liveElapsedSeconds, ...allRuns.map((r) => r.durationSeconds)) / 2) * 2;
+
     const series = pipelines.map((p, idx) => {
-      const runs = [...p.buildRuns].slice(0, 8).reverse();
+      const baseRuns = [...p.buildRuns].slice(0, 8).reverse().map((r) => r.durationSeconds);
+
+      if (p.id === runningPipelineId && liveElapsedSeconds > 0) {
+        if (baseRuns.length >= 8) baseRuns.shift();
+        baseRuns.push(liveElapsedSeconds);
+      }
+
       return {
         id: p.id,
         name: p.name,
         color: colors[idx % colors.length],
-        points: runs.map((r, i) => ({
-          x: runs.length <= 1 ? 240 : 48 + (i / (runs.length - 1)) * 390,
-          y: 168 - (r.durationSeconds / scaleMax) * 156,
-          val: r.durationSeconds,
+        points: baseRuns.map((val, i) => ({
+          x: baseRuns.length <= 1 ? 240 : 48 + (i / (baseRuns.length - 1)) * 390,
+          y: 168 - (val / scaleMax) * 156,
+          val,
         })),
       };
     });
     return { chartSeries: series, maxYLabel: scaleMax };
-  }, [pipelines, allRuns]);
+  }, [pipelines, allRuns, runningPipelineId, liveElapsedSeconds]);
 
   // ===========================================================================
   // 1. LOGIN & REGISTER
@@ -395,9 +421,7 @@ export default function App() {
             </button>
           </form>
 
-          <p className="text-[11px] text-[#52525B] text-center">
-            Initial account is granted admin privileges.
-          </p>
+          
         </div>
       </div>
     );
@@ -475,14 +499,14 @@ export default function App() {
         </div>
 
         <nav className="border-t border-[#27272A]/70">
-          <div className="max-w-325 mx-auto px-6 flex items-center gap-6 overflow-x-auto">
+          <div className="max-w-325 mx-auto px-6 flex items-center gap-6 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {navTabs.map((id) => {
               const isActive = activeTab === id;
               return (
                 <button
                   key={id}
                   onClick={() => setActiveTab(id)}
-                  className={`py-2.5 text-xs font-medium border-b-2 -mb-px transition whitespace-nowrap ${
+                  className={`py-2.5 text-xs font-medium border-b-2 transition whitespace-nowrap ${
                     isActive
                       ? 'text-[#FAFAFA] border-[#FAFAFA]'
                       : 'text-[#71717A] border-transparent hover:text-[#D4D4D8]'
@@ -508,6 +532,7 @@ export default function App() {
           <DashboardTab
             pipelines={pipelines}
             runningPipelineId={runningPipelineId}
+            liveElapsedSeconds={liveElapsedSeconds}
             handleRunPipeline={handleRunPipeline}
             selectPipeline={(p) => setSelectedPipelineId(p.id)}
             setInspectedRun={setInspectedRun}

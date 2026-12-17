@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { BuildRun, Issue, Pipeline, PullRequest, RegistryResponse } from '../types';
 import type { Tab } from '../App';
 
@@ -8,9 +9,21 @@ interface ChartSeriesItem {
   points: { x: number; y: number; val: number }[];
 }
 
+interface HoveredPoint {
+  seriesId: number;
+  seriesName: string;
+  color: string;
+  pointIndex: number;
+  totalPoints: number;
+  x: number;
+  y: number;
+  val: number;
+}
+
 interface DashboardTabProps {
   pipelines: Pipeline[];
   runningPipelineId: number | null;
+  liveElapsedSeconds?: number;
   handleRunPipeline: (pipeline: Pipeline) => Promise<void>;
   selectPipeline: (pipeline: Pipeline) => void;
   setInspectedRun: (run: BuildRun | null) => void;
@@ -28,6 +41,7 @@ interface DashboardTabProps {
 export function DashboardTab({
   pipelines,
   runningPipelineId,
+  liveElapsedSeconds = 0,
   handleRunPipeline,
   selectPipeline,
   setInspectedRun,
@@ -41,6 +55,8 @@ export function DashboardTab({
   registry,
   latestInsight,
 }: DashboardTabProps) {
+  const [hoveredPoint, setHoveredPoint] = useState<HoveredPoint | null>(null);
+
   const totalIssues = openIssues.length + closedIssuesCount;
   const openRatio = totalIssues > 0 ? openIssues.length / totalIssues : 0;
   const circumference = 2 * Math.PI * 30;
@@ -70,8 +86,8 @@ export function DashboardTab({
                 <tbody className="divide-y divide-[#27272A]/70 text-xs">
                   {pipelines.map((p) => {
                     const lastRun = p.buildRuns[0] ?? null;
-                    const status = lastRun?.status ?? 'IDLE';
                     const isRunning = runningPipelineId === p.id;
+                    const status = isRunning ? 'RUNNING' : (lastRun?.status ?? 'IDLE');
                     const isHealthy = status === 'PASSING' || status === 'PASSED';
 
                     return (
@@ -79,14 +95,20 @@ export function DashboardTab({
                         <td className="py-3 pr-3">
                           <div className="font-medium text-[#FAFAFA]">{p.name}</div>
                           <div className="text-[11px] font-mono text-[#71717A]">
-                            {lastRun ? lastRun.runCode || `run #${lastRun.id}` : 'no runs'}
+                            {isRunning
+                              ? 'executing...'
+                              : lastRun
+                              ? lastRun.runCode || `run #${lastRun.id}`
+                              : 'no runs'}
                           </div>
                         </td>
 
                         <td className="py-3 px-3">
                           <span
                             className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono ${
-                              isHealthy
+                              isRunning
+                                ? 'bg-[#172554] text-[#60A5FA]'
+                                : isHealthy
                                 ? 'bg-[#052E16] text-[#4ADE80]'
                                 : status === 'FAILED'
                                 ? 'bg-[#2A1215] text-[#FCA5A5]'
@@ -95,7 +117,9 @@ export function DashboardTab({
                           >
                             <span
                               className={`w-1.5 h-1.5 rounded-full ${
-                                isHealthy
+                                isRunning
+                                  ? 'bg-[#60A5FA]'
+                                  : isHealthy
                                   ? 'bg-[#4ADE80]'
                                   : status === 'FAILED'
                                   ? 'bg-[#F87171]'
@@ -111,7 +135,11 @@ export function DashboardTab({
                         </td>
 
                         <td className="py-3 px-3 text-[#D4D4D8] font-mono tabular-nums text-[11px]">
-                          {lastRun ? `${lastRun.durationSeconds.toFixed(2)}s` : '—'}
+                          {isRunning && liveElapsedSeconds > 0
+                            ? `${liveElapsedSeconds.toFixed(1)}s`
+                            : lastRun
+                            ? `${lastRun.durationSeconds.toFixed(2)}s`
+                            : '—'}
                         </td>
 
                         <td className="py-3 pl-3 text-right space-x-1.5 whitespace-nowrap">
@@ -154,7 +182,14 @@ export function DashboardTab({
 
             <div className="flex flex-wrap gap-3 mb-4">
               {chartSeries.map((s) => (
-                <div key={s.id} className="inline-flex items-center gap-1.5 text-[11px] text-[#A1A1AA]">
+                <div
+                  key={s.id}
+                  className={`inline-flex items-center gap-1.5 text-[11px] transition ${
+                    hoveredPoint && hoveredPoint.seriesId !== s.id
+                      ? 'text-[#52525B]'
+                      : 'text-[#A1A1AA]'
+                  }`}
+                >
                   <span
                     className="w-2 h-2 rounded-full"
                     style={{ backgroundColor: s.color }}
@@ -165,50 +200,179 @@ export function DashboardTab({
             </div>
           </div>
 
-          <svg viewBox="0 0 460 190" className="w-full h-44 overflow-visible">
-            {[0, 0.25, 0.5, 0.75, 1].map((t, i) => {
-              const y = 168 - t * 156;
-              const label = (t * maxYLabel).toFixed(1);
-              return (
-                <g key={i}>
+          <div className="relative">
+            <svg
+              viewBox="0 0 460 190"
+              className="w-full h-44 overflow-visible"
+              onMouseLeave={() => setHoveredPoint(null)}
+            >
+              {/* Horizontal reference lines & Y-axis labels */}
+              {[0, 0.25, 0.5, 0.75, 1].map((t, i) => {
+                const y = 168 - t * 156;
+                const label = (t * maxYLabel).toFixed(1);
+                return (
+                  <g key={i}>
+                    <line
+                      x1="44"
+                      y1={y}
+                      x2="442"
+                      y2={y}
+                      stroke="#27272A"
+                      strokeDasharray={t === 0 ? undefined : '2 3'}
+                      strokeWidth="1"
+                    />
+                    <text
+                      x="36"
+                      y={y + 3}
+                      textAnchor="end"
+                      className="fill-[#71717A] text-[10px] font-mono transition-all duration-300"
+                    >
+                      {label}s
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Crosshair on hover */}
+              {hoveredPoint && (
+                <g className="pointer-events-none">
                   <line
-                    x1="44"
-                    y1={y}
-                    x2="442"
-                    y2={y}
-                    stroke="#27272A"
-                    strokeDasharray={t === 0 ? undefined : '2 3'}
+                    x1={hoveredPoint.x}
+                    y1={12}
+                    x2={hoveredPoint.x}
+                    y2={168}
+                    stroke="#52525B"
+                    strokeDasharray="3 3"
+                    strokeWidth="1"
+                  />
+                  <line
+                    x1={44}
+                    y1={hoveredPoint.y}
+                    x2={hoveredPoint.x}
+                    y2={hoveredPoint.y}
+                    stroke={hoveredPoint.color}
+                    strokeDasharray="3 3"
+                    strokeWidth="1"
+                    opacity="0.75"
+                  />
+                  <rect
+                    x={2}
+                    y={hoveredPoint.y - 8}
+                    width={38}
+                    height={16}
+                    rx={4}
+                    fill="#18181B"
+                    stroke={hoveredPoint.color}
                     strokeWidth="1"
                   />
                   <text
-                    x="36"
-                    y={y + 3}
-                    textAnchor="end"
-                    className="fill-[#71717A] text-[10px] font-mono"
+                    x={21}
+                    y={hoveredPoint.y + 3.5}
+                    textAnchor="middle"
+                    className="fill-[#FAFAFA] text-[9.5px] font-mono font-semibold"
                   >
-                    {label}s
+                    {hoveredPoint.val.toFixed(1)}s
                   </text>
                 </g>
-              );
-            })}
+              )}
 
-            {chartSeries.map((s) => {
-              if (s.points.length === 0) return null;
-              const path = s.points
-                .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
-                .join(' ');
-              return (
-                <g key={s.id}>
-                  {s.points.length > 1 && (
-                    <path d={path} fill="none" stroke={s.color} strokeWidth="2" />
-                  )}
-                  {s.points.map((pt, idx) => (
-                    <circle key={idx} cx={pt.x} cy={pt.y} r="3.5" fill={s.color} />
-                  ))}
-                </g>
-              );
-            })}
-          </svg>
+              {/* Lines and points for each pipeline */}
+              {chartSeries.map((s) => {
+                if (s.points.length === 0) return null;
+                const isDimmed = hoveredPoint !== null && hoveredPoint.seriesId !== s.id;
+                const path = s.points
+                  .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
+                  .join(' ');
+
+                return (
+                  <g
+                    key={s.id}
+                    style={{ opacity: isDimmed ? 0.25 : 1 }}
+                    className="transition-opacity duration-150"
+                  >
+                    {s.points.length > 1 && (
+                      <path
+                        d={path}
+                        fill="none"
+                        stroke={s.color}
+                        strokeWidth={hoveredPoint?.seriesId === s.id ? '2.5' : '2'}
+                        className="transition-all duration-300 ease-out"
+                      />
+                    )}
+                    {s.points.map((pt, idx) => {
+                      const isThisHovered =
+                        hoveredPoint?.seriesId === s.id && hoveredPoint?.pointIndex === idx;
+
+                      return (
+                        <g key={idx}>
+                          <circle
+                            cx={pt.x}
+                            cy={pt.y}
+                            r={isThisHovered ? '5.5' : '3.5'}
+                            fill={s.color}
+                            stroke={isThisHovered ? '#FAFAFA' : 'none'}
+                            strokeWidth={isThisHovered ? '1.5' : '0'}
+                            className="transition-all duration-150 ease-out pointer-events-none"
+                          />
+
+                          <circle
+                            cx={pt.x}
+                            cy={pt.y}
+                            r="12"
+                            fill="transparent"
+                            className="cursor-pointer"
+                            onMouseEnter={() =>
+                              setHoveredPoint({
+                                seriesId: s.id,
+                                seriesName: s.name,
+                                color: s.color,
+                                pointIndex: idx,
+                                totalPoints: s.points.length,
+                                x: pt.x,
+                                y: pt.y,
+                                val: pt.val,
+                              })
+                            }
+                          />
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </svg>
+
+            {/* Floating tooltip */}
+            {hoveredPoint && (
+              <div
+                style={{
+                  left: `${(hoveredPoint.x / 460) * 100}%`,
+                  top: `${(hoveredPoint.y / 190) * 100}%`,
+                  transform:
+                    hoveredPoint.x > 310
+                      ? 'translate(-108%, -115%)'
+                      : 'translate(8%, -115%)',
+                }}
+                className="pointer-events-none absolute z-20 min-w-36 rounded-lg bg-[#09090B]/95 border border-[#3F3F46] px-2.5 py-2 shadow-xl backdrop-blur-xs"
+              >
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#FAFAFA]">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: hoveredPoint.color }}
+                  />
+                  <span className="truncate">{hoveredPoint.seriesName}</span>
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-3 font-mono text-[11px]">
+                  <span className="text-[#71717A]">
+                    Run {hoveredPoint.pointIndex + 1}/{hoveredPoint.totalPoints}
+                  </span>
+                  <span className="font-semibold text-[#FAFAFA]">
+                    {hoveredPoint.val.toFixed(2)}s
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
         </section>
       </div>
 
